@@ -1,3 +1,4 @@
 .env
-data/**/*.csv
-data/**/*.txt
+data/**
+!data/**/
+!data/**/.gitkeep
