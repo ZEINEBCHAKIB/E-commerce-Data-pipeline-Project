@@ -1,0 +1,5 @@
+{"timestamp":"2026-12-05T20:45:48.147063Z","level":"info","event":"::group::Pre Execute","ti_id":"01a247e1-2c8f-78cb-bdcf-3f2cf1daa8e6","logger":"task","filename":"task_runner.py","lineno":2580}
+{"timestamp":"2026-12-05T20:45:48.868622Z","level":"info","event":"::group::Pre Execute","ti_id":"01a247e1-2c8f-78cb-bdcf-3f2cf1daa8e6","logger":"task","filename":"task_runner.py","lineno":2580}
+{"timestamp":"2026-12-05T20:45:48.951863Z","level":"info","event":"::group::Pre Execute","ti_id":"01a247e1-2c8f-78cb-bdcf-3f2cf1daa8e6","logger":"task","filename":"task_runner.py","lineno":2580}
+{"timestamp":"2026-12-05T20:46:23.089101Z","level":"info","event":"::endgroup::","ti_id":"01a247e1-2c8f-78cb-bdcf-3f2cf1daa8e6","logger":"task"}
+{"timestamp":"2026-12-05T20:46:23.089572Z","level":"error","event":"Could not reach the Execution API server. Verify the `[core] execution_api_server_url` (or `[api] base_url`) setting points at a reachable Airflow API server.","ti_id":"01a247e1-2c8f-78cb-bdcf-3f2cf1daa8e6","server":"http://airflow-apiserver:8080/execution/","error":"timed out","logger":"task"}
