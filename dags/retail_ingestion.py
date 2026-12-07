@@ -18,6 +18,7 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.sdk import Asset, dag, get_current_context, task
 from airflow.sdk.exceptions import AirflowFailException
 
+from audit.logger import airflow_failure_callback, record_run
 from ingestion import loaders
 
 log = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ default_args = {
     "retries": 2,
     "retry_delay": timedelta(seconds=30),
     "retry_exponential_backoff": True,
+    "execution_timeout": timedelta(minutes=5),
+    "on_failure_callback": airflow_failure_callback,
 }
 
 
@@ -81,6 +84,7 @@ def retail_ingestion():
     def ingest_transactions(run_date: str, *, outlet_events=None) -> int:
         with closing(_connexion()) as conn:
             nb = loaders.load_transactions(conn, run_date)
+            record_run(conn, "retail_ingestion", "ingest_transactions", run_date, "SUCCESS", rows_out=nb)
         if outlet_events is not None:
             outlet_events[RAW_TRANSACTIONS].extra = {"file_date": run_date}
         return nb
@@ -91,19 +95,35 @@ def retail_ingestion():
 
     @task
     def ingest_catalogue() -> int:
-        nom = get_current_context()["params"].get("catalogue_file") or "catalogue_produits.txt"
+        ctx = get_current_context()
+        nom = ctx["params"].get("catalogue_file") or "catalogue_produits.txt"
         with closing(_connexion()) as conn:
-            return loaders.load_catalogue(conn, nom)
+            nb = loaders.load_catalogue(conn, nom)
+            record_run(
+                conn,
+                "retail_ingestion",
+                "ingest_catalogue",
+                ctx.get("logical_date"),
+                "SUCCESS",
+                rows_out=nb,
+                message=nom,
+            )
+            return nb
 
     @task(retries=3)
     def ingest_exchange_rates(run_date: str) -> int:
         with closing(_connexion()) as conn:
-            return loaders.load_exchange_rates(conn, run_date)
+            nb = loaders.load_exchange_rates(conn, run_date)
+            record_run(conn, "retail_ingestion", "ingest_exchange_rates", run_date, "SUCCESS", rows_out=nb)
+            return nb
 
     @task
     def ingest_crm_customers() -> int:
+        ctx = get_current_context()
         with closing(_connexion()) as conn:
-            return loaders.load_crm_customers(conn)
+            nb = loaders.load_crm_customers(conn)
+            record_run(conn, "retail_ingestion", "ingest_crm_customers", ctx.get("logical_date"), "SUCCESS", rows_out=nb)
+            return nb
 
     @task(trigger_rule="none_failed")
     def ingestion_terminee(run_date: str) -> None:

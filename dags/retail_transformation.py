@@ -1,6 +1,6 @@
 """
 DAG de transformation : validation par data contract, nettoyage ETL,
-chargement staging (et, à l'étape 8, UPSERT dimensions + marts ELT).
+chargement staging, UPSERT des dimensions et construction des marts ELT.
 
 Déclenché par l'Asset `raw_transactions` (découplage avec retail_ingestion),
 ou manuellement via le paramètre `run_date`.
@@ -13,7 +13,8 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.sdk import Asset, dag, get_current_context, task
 from airflow.sdk.exceptions import AirflowFailException
 
-from transformations import staging
+from audit.logger import airflow_failure_callback, build_quality_report, record_run
+from transformations import mart, staging
 from validation.contract import ContractViolation
 
 log = logging.getLogger(__name__)
@@ -24,6 +25,8 @@ default_args = {
     "owner": "etudiant",
     "retries": 1,
     "retry_delay": timedelta(seconds=20),
+    "execution_timeout": timedelta(minutes=10),
+    "on_failure_callback": airflow_failure_callback,
 }
 
 
@@ -42,7 +45,7 @@ def _connexion():
     params={
         "run_date": "",  # optionnel en lancement manuel (AAAA-MM-JJ)
     },
-    tags=["retail", "transformation", "etl"],
+    tags=["retail", "transformation", "etl", "elt"],
 )
 def retail_transformation():
 
@@ -109,6 +112,16 @@ def retail_transformation():
                     res = staging.load_staging_for_day(conn, jour)
                 except ContractViolation as exc:
                     raise AirflowFailException(str(exc)) from exc
+                record_run(
+                    conn,
+                    "retail_transformation",
+                    "clean_and_stage",
+                    jour,
+                    "SUCCESS",
+                    rows_in=res["raw"],
+                    rows_out=res["clean"],
+                    message=f"rejected={res['rejected']}",
+                )
                 resultats.append(res)
         return resultats
 
@@ -130,7 +143,7 @@ def retail_transformation():
         return resultats
 
     @task
-    def reconcile_counts(resultats: list[dict]) -> None:
+    def reconcile_counts(resultats: list[dict]) -> list[dict]:
         """Vérifie l'invariant clean + rejetées = raw pour chaque jour traité."""
         for res in resultats:
             if res["clean"] + res["rejected"] != res["raw"]:
@@ -142,12 +155,73 @@ def retail_transformation():
                 "Réconciliation OK pour %s : %d brutes = %d valides + %d rejetées",
                 res["jour"], res["raw"], res["clean"], res["rejected"],
             )
+        return resultats
+
+    @task
+    def upsert_dimensions() -> dict[str, int]:
+        """Met à jour mart.dim_products et mart.dim_customers par UPSERT depuis raw."""
+        ctx = get_current_context()
+        with closing(_connexion()) as conn:
+            res = mart.upsert_dimensions(conn)
+            record_run(
+                conn,
+                "retail_transformation",
+                "upsert_dimensions",
+                ctx.get("logical_date"),
+                "SUCCESS",
+                rows_out=res["dim_products"] + res["dim_customers"],
+                message=f"products={res['dim_products']}, customers={res['dim_customers']}",
+            )
+        log.info("Dimensions UPSERT OK : %s", res)
+        return res
+
+    @task
+    def build_fact_sales(resultats: list[dict]) -> list[str]:
+        """Alimente mart.fact_sales (ELT SQL) pour chaque jour traité."""
+        if not resultats:
+            log.info("Aucun jour à charger dans mart.fact_sales.")
+            return []
+        jours = [res["jour"] for res in resultats]
+        with closing(_connexion()) as conn:
+            for jour in jours:
+                nb = mart.build_fact_sales_for_day(conn, jour)
+                record_run(conn, "retail_transformation", "build_fact_sales", jour, "SUCCESS", rows_out=nb)
+                log.info("mart.fact_sales OK pour %s (%d lignes)", jour, nb)
+        return jours
+
+    @task
+    def build_aggregates(jours: list[str]) -> None:
+        """Reconstruit les tables agrégées du mart (ELT SQL) pour les jours traités."""
+        if not jours:
+            log.info("Aucun jour à agréger dans mart.")
+            return
+        with closing(_connexion()) as conn:
+            for jour in jours:
+                mart.build_aggregates_for_day(conn, jour)
+                bilan = build_quality_report(conn, jour)
+                record_run(
+                    conn,
+                    "retail_transformation",
+                    "build_aggregates",
+                    jour,
+                    "SUCCESS",
+                    rows_in=bilan["raw"],
+                    rows_out=bilan["fact_sales"],
+                    message=f"reject_rate={bilan['reject_rate']:.2%}",
+                )
+                log.info("Agrégats mart OK pour %s | Bilan qualité : %s", jour, bilan)
 
     jours = get_days_to_process()
     jours_valides = validate_input_contract(jours)
     res_stage = clean_and_stage(jours_valides)
     res_clean = validate_output_contract(res_stage)
-    reconcile_counts(res_clean)
+    res_ok = reconcile_counts(res_clean)
+
+    dims = upsert_dimensions()
+    jours_fact = build_fact_sales(res_ok)
+    res_ok >> dims
+    agg = build_aggregates(jours_fact)
+    dims >> agg
 
 
 retail_transformation()
