@@ -78,9 +78,12 @@ def retail_ingestion():
         return "no_file_today"
 
     @task(outlets=[RAW_TRANSACTIONS])
-    def ingest_transactions(run_date: str) -> int:
+    def ingest_transactions(run_date: str, *, outlet_events=None) -> int:
         with closing(_connexion()) as conn:
-            return loaders.load_transactions(conn, run_date)
+            nb = loaders.load_transactions(conn, run_date)
+        if outlet_events is not None:
+            outlet_events[RAW_TRANSACTIONS].extra = {"file_date": run_date}
+        return nb
 
     @task
     def no_file_today(run_date: str) -> None:

@@ -1,0 +1,18 @@
+contract: transactions_clean
+version: 1
+producer: clean_and_stage
+consumer: build_marts_elt
+columns:
+  - {name: invoice_no,   type: string,   nullable: false, pattern: '^(C)?\d{6}$'}
+  - {name: stock_code,   type: string,   nullable: false}
+  - {name: description,  type: string,   nullable: false}
+  - {name: quantity,     type: integer,  nullable: false}
+  - {name: invoice_date, type: datetime, nullable: false}
+  - {name: unit_price,   type: float,    nullable: false, exclusive_min: 0}
+  - {name: customer_id,  type: integer,  nullable: true}
+  - {name: country,      type: string,   nullable: false}
+  - {name: type_ligne,   type: string,   nullable: false, allowed_values: ['vente', 'annulation', 'frais_ou_ajustement']}
+  - {name: line_amount,  type: float,    nullable: false}
+rules:
+  min_rows: 1
+  max_reject_rate: 0.0

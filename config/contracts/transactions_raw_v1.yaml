@@ -1,0 +1,16 @@
+contract: transactions_raw
+version: 1
+producer: ingest_transactions
+consumer: clean_and_stage
+columns:
+  - {name: InvoiceNo,   type: string,   nullable: false, pattern: '^(C|A)?\d{6}$'}
+  - {name: StockCode,   type: string,   nullable: false}
+  - {name: Description, type: string,   nullable: true}
+  - {name: Quantity,    type: integer,  nullable: false}
+  - {name: InvoiceDate, type: datetime, nullable: false}
+  - {name: UnitPrice,   type: float,    nullable: false}
+  - {name: CustomerID,  type: integer,  nullable: true}
+  - {name: Country,     type: string,   nullable: false}
+rules:
+  min_rows: 1
+  max_reject_rate: 0.10

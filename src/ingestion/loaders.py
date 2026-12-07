@@ -10,6 +10,7 @@ Chaque fonction :
 
 Ce fichier ne dépend pas d'Airflow : on peut donc le tester seul.
 """
+from contextlib import contextmanager
 import csv
 import logging
 import os
@@ -60,6 +61,19 @@ def nb_lignes_attendu(jour: str):
     return None
 
 
+@contextmanager
+def _transaction(conn):
+    """Ouvre un bloc transactionnel committé sans fermer conn (compatible psycopg3 et psycopg2)."""
+    if hasattr(conn, "transaction"):
+        if not getattr(conn, "autocommit", False) and conn.info.transaction_status.name != "IDLE":
+            conn.commit()
+        with conn.transaction():
+            yield
+    else:
+        with conn:
+            yield
+
+
 def _copy_csv(cur, sql_copy: str, file_obj) -> None:
     """Copie un flux CSV vers PostgreSQL (compatible psycopg3 et psycopg2)."""
     if hasattr(cur, "copy_expert"):
@@ -76,7 +90,7 @@ def load_transactions(conn, jour: str) -> int:
         raise FileNotFoundError(f"Fichier introuvable : {chemin}")
     verifier_entete(chemin)
 
-    with conn:  # transaction : commit si tout va bien, rollback sinon
+    with _transaction(conn):  # commit si tout va bien, rollback sinon, sans fermer conn
         with conn.cursor() as cur:
             # 1. idempotence : on retire ce qui existe déjà pour ce jour
             cur.execute("DELETE FROM raw.transactions WHERE file_date = %s", (jour,))
@@ -122,7 +136,7 @@ def load_catalogue(conn, nom_fichier: str = "catalogue_produits.txt") -> int:
     if not chemin.exists():
         raise FileNotFoundError(f"Fichier introuvable : {chemin}")
 
-    with conn:
+    with _transaction(conn):
         with conn.cursor() as cur:
             cur.execute("DELETE FROM raw.catalogue_produits WHERE source_file = %s", (nom_fichier,))
             cur.execute("""
@@ -165,7 +179,7 @@ def load_exchange_rates(conn, jour: str, base: str = "GBP", devises=("EUR", "USD
     lignes = [(jour, donnees["date"], donnees["base"], devise, valeur)
               for devise, valeur in taux.items()]
 
-    with conn:
+    with _transaction(conn):
         with conn.cursor() as cur:
             cur.execute("DELETE FROM raw.exchange_rates WHERE requested_date = %s AND base_currency = %s",
                         (jour, base))
@@ -188,7 +202,7 @@ def load_crm_customers(conn) -> int:
     Ici le CRM est dans la même base que l'entrepôt. Pour une vraie source séparée,
     il suffirait d'ouvrir une seconde connexion pour la lecture.
     """
-    with conn:
+    with _transaction(conn):
         with conn.cursor() as cur:
             cur.execute("SELECT customer_id, country, signup_date, segment FROM crm.customers")
             lignes = cur.fetchall()
