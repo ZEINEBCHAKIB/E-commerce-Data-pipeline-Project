@@ -1,7 +1,7 @@
 """
 powerbi_export.py : création des vues Power BI et export CSV de secours (étape 12).
 
-Power BI Desktop se connecte directement à PostgreSQL (`localhost:5433`, base `retail_dw`,
+Power BI Desktop se connecte directement à PostgreSQL (`localhost:5432`, base `retail_dw`,
 schéma `mart`). Ce module crée les vues analytiques et permet aussi d'exporter des fichiers
 CSV dans `data/processed/powerbi/` pour un import direct hors-ligne.
 """
@@ -61,7 +61,7 @@ def export_powerbi_csvs(conn, output_dir: Path = POWERBI_EXPORT_DIR) -> dict[str
 
 
 def _open_connection():
-    dsn = os.environ.get("WAREHOUSE_DSN", "postgresql://retail:retail@warehouse:5432/retail_dw")
+    dsn = os.environ.get("WAREHOUSE_DSN", "postgresql://retail:retail@localhost:5432/retail_dw")
     try:
         import psycopg
         return psycopg.connect(dsn)

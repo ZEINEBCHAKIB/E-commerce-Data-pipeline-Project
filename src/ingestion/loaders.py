@@ -20,7 +20,7 @@ import requests
 
 log = logging.getLogger(__name__)
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "/opt/airflow/data"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", str(Path(__file__).resolve().parents[2] / "data")))
 INCOMING_DIR = DATA_DIR / "incoming"
 RAW_DIR = DATA_DIR / "raw"
 MANIFEST = DATA_DIR / "manifest_sources.csv"

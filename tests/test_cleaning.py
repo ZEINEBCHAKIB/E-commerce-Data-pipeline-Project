@@ -41,9 +41,11 @@ def test_regles_nettoyage_et_classification():
         _ligne(InvoiceNo="BAD123"),
         # 9. Rejet : UnitPrice <= 0 -> prix_invalide
         _ligne(InvoiceNo="489438", UnitPrice="0.0"),
-        # 10. Rejet : Quantity <= 0 hors annulation -> ajustement_stock
+        # 10. Rejet : UnitPrice arrondi à 0.00 (ex. PADS à 0.001) -> prix_invalide
+        _ligne(InvoiceNo="494914", StockCode="PADS", UnitPrice="0.001"),
+        # 11. Rejet : Quantity <= 0 hors annulation -> ajustement_stock
         _ligne(InvoiceNo="489439", Quantity="-5", UnitPrice="1.50"),
-        # 11. Rejet : type invalide
+        # 12. Rejet : type invalide
         _ligne(InvoiceNo="489440", Quantity="abc"),
     ]
     df_raw = pd.DataFrame(lignes)
@@ -52,7 +54,7 @@ def test_regles_nettoyage_et_classification():
     # Invariant fondamental : clean + rejetées = raw
     assert len(clean_df) + len(rejected_df) == len(df_raw)
     assert len(clean_df) == 7
-    assert len(rejected_df) == 5
+    assert len(rejected_df) == 6
 
     # Vérification des transformations sur clean_df
     assert clean_df.loc[0, "description"] == "GLASS BALL"
@@ -75,6 +77,7 @@ def test_regles_nettoyage_et_classification():
     assert rejected_df["motif_rejet"].tolist() == [
         "ajustement_comptable",
         "format_facture_invalide",
+        "prix_invalide",
         "prix_invalide",
         "ajustement_stock",
         "contrat_Quantity",

@@ -160,8 +160,9 @@ def classify_and_clean(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
             rejected_rows.append({**row, "motif_rejet": "format_facture_invalide"})
             continue
 
-        # 4. Prix <= 0
-        if unit_price <= 0:
+        # 4. Prix <= 0 (après arrondi à 2 décimales pour rester cohérent avec NUMERIC(12, 2) et le contrat clean)
+        unit_price_rounded = round(unit_price, 2)
+        if unit_price_rounded <= 0:
             rejected_rows.append({**row, "motif_rejet": "prix_invalide"})
             continue
 
@@ -184,7 +185,6 @@ def classify_and_clean(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
         else:
             type_ligne = "vente"
 
-        unit_price_rounded = round(unit_price, 2)
         line_amount = round(qty * unit_price_rounded, 2)
 
         clean_rows.append({

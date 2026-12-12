@@ -122,29 +122,3 @@ def build_quality_report(conn, jour: str) -> dict[str, Any]:
         "rejection_reasons": motifs,
         "fact_sales": nb_fact,
     }
-
-
-def airflow_failure_callback(context: dict[str, Any]) -> None:
-    """Callback Airflow on_failure : trace l'erreur dans audit.pipeline_runs."""
-    try:
-        from contextlib import closing
-        from airflow.providers.postgres.hooks.postgres import PostgresHook
-
-        ti = context.get("task_instance")
-        dag_id = getattr(ti, "dag_id", None) or context.get("dag").dag_id
-        task_id = getattr(ti, "task_id", "unknown")
-        logical_date = context.get("logical_date")
-        exc = context.get("exception")
-        msg = str(exc)[:500] if exc else "Task failed"
-
-        with closing(PostgresHook(postgres_conn_id="warehouse_db").get_conn()) as conn:
-            record_run(
-                conn,
-                dag_id=dag_id,
-                task_id=task_id,
-                logical_date=logical_date,
-                status="FAILED",
-                message=msg,
-            )
-    except Exception as err:
-        log.warning("Impossible d'enregistrer l'échec dans audit.pipeline_runs : %s", err)

@@ -16,10 +16,13 @@ import argparse
 import logging
 import os
 import re
+import time
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+
+import requests
 
 from audit.logger import record_run
 from ingestion import loaders
@@ -29,6 +32,23 @@ from transformations.staging import load_staging_for_day
 log = logging.getLogger(__name__)
 
 DATE_FILE_RE = re.compile(r"^transactions_(\d{4}-\d{2}-\d{2})\.csv$")
+
+
+def _load_rates_with_retry(conn, jour: str, max_attempts: int = 4) -> int:
+    """Appelle load_exchange_rates avec retries sur erreur réseau transitoire."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return loaders.load_exchange_rates(conn, jour)
+        except requests.exceptions.RequestException as exc:
+            if attempt == max_attempts:
+                raise
+            delay = 2 ** attempt
+            log.warning(
+                "Erreur transitoire API taux pour %s (tentative %d/%d) : %s — nouvel essai dans %ds",
+                jour, attempt, max_attempts, exc, delay,
+            )
+            time.sleep(delay)
+    return 0
 
 
 def _validate_iso_date(value: str) -> str:
@@ -89,7 +109,7 @@ def backfill_range(
     for jour in jours:
         try:
             nb_raw = loaders.load_transactions(conn, jour)
-            nb_rates = loaders.load_exchange_rates(conn, jour) if include_rates else 0
+            nb_rates = _load_rates_with_retry(conn, jour) if include_rates else 0
             stg = load_staging_for_day(conn, jour)
             mart_res = build_marts_for_day(conn, jour) if include_marts else {"fact_sales": 0}
 
@@ -134,7 +154,7 @@ def backfill_range(
 
 
 def _open_connection():
-    dsn = os.environ.get("WAREHOUSE_DSN", "postgresql://retail:retail@warehouse:5432/retail_dw")
+    dsn = os.environ.get("WAREHOUSE_DSN", "postgresql://retail:retail@localhost:5432/retail_dw")
     try:
         import psycopg
         return psycopg.connect(dsn)
