@@ -4,3 +4,5 @@ requests
 pyyaml
 psycopg2-binary
 pytest
+streamlit
+plotly
