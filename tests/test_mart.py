@@ -22,14 +22,14 @@ def _get_warehouse_conn():
         import psycopg
     except ImportError:
         psycopg = None
-    dsn = os.environ.get("WAREHOUSE_DSN", "postgresql://retail:retail@warehouse:5432/retail_dw")
+    dsn = os.environ.get("WAREHOUSE_DSN", "postgresql://retail:retail@localhost:5432/retail_dw")
     try:
         if psycopg is not None:
             return psycopg.connect(dsn)
         import psycopg2
         return psycopg2.connect(dsn)
     except Exception:
-        dsn_local = "postgresql://retail:retail@localhost:5433/retail_dw"
+        dsn_local = "postgresql://retail:retail@localhost:5432/retail_dw"
         try:
             if psycopg is not None:
                 return psycopg.connect(dsn_local)

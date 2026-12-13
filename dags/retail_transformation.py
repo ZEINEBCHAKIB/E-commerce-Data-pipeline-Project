@@ -2,226 +2,187 @@
 DAG de transformation : validation par data contract, nettoyage ETL,
 chargement staging, UPSERT des dimensions et construction des marts ELT.
 
-Déclenché par l'Asset `raw_transactions` (découplage avec retail_ingestion),
-ou manuellement via le paramètre `run_date`.
+  check_raw_data --+--> validate_input_contract -> clean_and_stage -> validate_output_contract
+                   |      -> reconcile_counts --+--> upsert_dimensions --+
+                   |                            +--> build_fact_sales ---+--> build_aggregates --+
+                   +--> no_data_today -----------------------------------------------------------+--> transformation_terminee
+
+Abonné à l'événement `raw_transactions` émis par `retail_ingestion`.
 """
-import logging
+import os
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import date
 
-from airflow.providers.postgres.hooks.postgres import PostgresHook
-from airflow.sdk import Asset, dag, get_current_context, task
-from airflow.sdk.exceptions import AirflowFailException
-
-from audit.logger import airflow_failure_callback, build_quality_report, record_run
+from audit.failure import tracer_echec
+from audit.logger import build_quality_report, record_run
+from db import get_connection
+from orchestrator import DAG, NonRetryableError
 from transformations import mart, staging
 from validation.contract import ContractViolation
 
-log = logging.getLogger(__name__)
+DELAI = float(os.environ.get("PIPELINE_RETRY_DELAY", "5"))
 
-RAW_TRANSACTIONS = Asset("raw_transactions")
-
-default_args = {
-    "owner": "etudiant",
-    "retries": 1,
-    "retry_delay": timedelta(seconds=20),
-    "execution_timeout": timedelta(minutes=10),
-    "on_failure_callback": airflow_failure_callback,
-}
-
-
-def _connexion():
-    return PostgresHook(postgres_conn_id="warehouse_db").get_conn()
-
-
-@dag(
-    dag_id="retail_transformation",
-    description="Validation (data contracts), nettoyage ETL vers staging et construction des marts",
-    schedule=[RAW_TRANSACTIONS],
-    start_date=datetime(2009, 12, 1),
-    catchup=False,
-    max_active_runs=1,
-    default_args=default_args,
-    params={
-        "run_date": "",  # optionnel en lancement manuel (AAAA-MM-JJ)
-    },
-    tags=["retail", "transformation", "etl", "elt"],
+dag = DAG(
+    "retail_transformation",
+    subscribes=["raw_transactions"],
+    start_date="2009-12-01",
+    params={"run_date": ""},
+    on_failure=tracer_echec,
 )
-def retail_transformation():
 
-    @task
-    def get_days_to_process() -> list[str]:
-        """Résout les jours à traiter (paramètre manuel, métadonnée Asset, ou watermark)."""
-        ctx = get_current_context()
-        param_date = (ctx["params"].get("run_date") or "").strip()
-        if param_date:
-            try:
-                datetime.strptime(param_date, "%Y-%m-%d")
-            except ValueError:
-                raise AirflowFailException(f"run_date invalide : '{param_date}' (format AAAA-MM-JJ)")
-            log.info("Jour fourni manuellement : %s", param_date)
-            return [param_date]
 
-        jours_asset: list[str] = []
-        trigger_events = ctx.get("triggering_asset_events")
-        if trigger_events is not None:
-            try:
-                events = trigger_events[RAW_TRANSACTIONS]
-            except KeyError:
-                events = ()
-            for ev in events:
-                extra = getattr(ev, "extra", None) or {}
-                if extra.get("file_date"):
-                    jours_asset.append(extra["file_date"])
+def _jour_cible(ctx) -> str:
+    """Résout et valide la date logique (paramètre manuel prioritaire, sinon ctx.run_date)."""
+    jour = (ctx.params.get("run_date") or ctx.run_date or "").strip()
+    try:
+        date.fromisoformat(jour)
+    except ValueError as exc:
+        raise NonRetryableError(f"run_date invalide : '{jour}' (format attendu AAAA-MM-JJ)") from exc
+    return jour
 
-        if jours_asset:
-            jours = sorted(set(jours_asset))
-            log.info("Jours extraits de l'événement Asset : %s", jours)
-            return jours
 
-        with closing(_connexion()) as conn:
-            jours = staging.get_days_to_process(conn)
-        log.info("Jours détectés par watermark (raw absent de staging) : %s", jours)
-        return jours
+@dag.task(branch=True)
+def check_raw_data(ctx):
+    """Un jour sans fichier ne doit pas faire planter la transformation : on saute les tâches inutiles."""
+    jour = _jour_cible(ctx)
+    with closing(get_connection()) as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT 1 FROM raw.transactions WHERE file_date = %s LIMIT 1", (jour,))
+            existe = cur.fetchone() is not None
+    if existe:
+        return "validate_input_contract"
+    ctx.log.info("Aucune transaction brute dans raw.transactions pour le %s : transformation sautée.", jour)
+    return "no_data_today"
 
-    @task
-    def validate_input_contract(jours: list[str]) -> list[str]:
-        """Valide le contrat d'entrée (transactions_raw_v1.yaml) pour chaque jour."""
-        if not jours:
-            log.info("Aucun jour à valider.")
-            return []
-        with closing(_connexion()) as conn:
-            for jour in jours:
-                try:
-                    res = staging.validate_raw_day(conn, jour)
-                except ContractViolation as exc:
-                    raise AirflowFailException(str(exc)) from exc
-                log.info("Contrat d'entrée OK pour %s : %s", jour, res)
-        return jours
 
-    @task
-    def clean_and_stage(jours: list[str]) -> list[dict]:
-        """Nettoie les données (ETL pandas) et recharge staging en transaction."""
-        if not jours:
-            log.info("Aucun jour à nettoyer.")
-            return []
-        resultats = []
-        with closing(_connexion()) as conn:
-            for jour in jours:
-                try:
-                    res = staging.load_staging_for_day(conn, jour)
-                except ContractViolation as exc:
-                    raise AirflowFailException(str(exc)) from exc
-                record_run(
-                    conn,
-                    "retail_transformation",
-                    "clean_and_stage",
-                    jour,
-                    "SUCCESS",
-                    rows_in=res["raw"],
-                    rows_out=res["clean"],
-                    message=f"rejected={res['rejected']}",
-                )
-                resultats.append(res)
-        return resultats
+@dag.task(after=[check_raw_data])
+def no_data_today(ctx):
+    jour = _jour_cible(ctx)
+    ctx.log.info("Aucune donnée à transformer pour le %s.", jour)
+    return {"jour": jour, "status": "no_data"}
 
-    @task
-    def validate_output_contract(resultats: list[dict]) -> list[dict]:
-        """Valide le contrat de sortie sur staging.transactions_clean."""
-        if not resultats:
-            return []
-        with closing(_connexion()) as conn:
-            for res in resultats:
-                jour = res["jour"]
-                if res["clean"] == 0:
-                    continue
-                try:
-                    nb = staging.validate_staging_day(conn, jour)
-                except ContractViolation as exc:
-                    raise AirflowFailException(str(exc)) from exc
-                log.info("Contrat de sortie OK pour %s (%d lignes valides)", jour, nb)
-        return resultats
 
-    @task
-    def reconcile_counts(resultats: list[dict]) -> list[dict]:
-        """Vérifie l'invariant clean + rejetées = raw pour chaque jour traité."""
-        for res in resultats:
-            if res["clean"] + res["rejected"] != res["raw"]:
-                raise AirflowFailException(
-                    f"Écart de réconciliation pour {res['jour']} : "
-                    f"{res['clean']} + {res['rejected']} != {res['raw']}"
-                )
-            log.info(
-                "Réconciliation OK pour %s : %d brutes = %d valides + %d rejetées",
-                res["jour"], res["raw"], res["clean"], res["rejected"],
-            )
-        return resultats
+@dag.task(after=[check_raw_data], retries=1, retry_delay=DELAI, backoff=True, timeout=300)
+def validate_input_contract(ctx):
+    """Valide le contrat d'entrée (transactions_raw_v1.yaml) sur raw.transactions."""
+    jour = _jour_cible(ctx)
+    with closing(get_connection()) as conn:
+        try:
+            res = staging.validate_raw_day(conn, jour)
+        except ContractViolation as exc:
+            raise NonRetryableError(str(exc)) from exc
+    ctx.log.info("Contrat d'entrée OK pour %s : %s", jour, res)
+    return res
 
-    @task
-    def upsert_dimensions() -> dict[str, int]:
-        """Met à jour mart.dim_products et mart.dim_customers par UPSERT depuis raw."""
-        ctx = get_current_context()
-        with closing(_connexion()) as conn:
-            res = mart.upsert_dimensions(conn)
-            record_run(
-                conn,
-                "retail_transformation",
-                "upsert_dimensions",
-                ctx.get("logical_date"),
-                "SUCCESS",
-                rows_out=res["dim_products"] + res["dim_customers"],
-                message=f"products={res['dim_products']}, customers={res['dim_customers']}",
-            )
-        log.info("Dimensions UPSERT OK : %s", res)
+
+@dag.task(after=[validate_input_contract], retries=1, retry_delay=DELAI, backoff=True, timeout=600)
+def clean_and_stage(ctx):
+    """Nettoie les données (ETL pandas) et recharge staging en transaction (idempotent)."""
+    jour = _jour_cible(ctx)
+    with closing(get_connection()) as conn:
+        try:
+            res = staging.load_staging_for_day(conn, jour)
+        except ContractViolation as exc:
+            raise NonRetryableError(str(exc)) from exc
+        record_run(
+            conn,
+            "retail_transformation",
+            "clean_and_stage",
+            jour,
+            "SUCCESS",
+            rows_in=res["raw"],
+            rows_out=res["clean"],
+            message=f"rejected={res['rejected']}",
+        )
+    return res
+
+
+@dag.task(after=[clean_and_stage], retries=1, retry_delay=DELAI, backoff=True, timeout=300)
+def validate_output_contract(ctx):
+    """Valide le contrat de sortie (transactions_clean_v1.yaml) sur staging.transactions_clean."""
+    res = ctx.xcom("clean_and_stage")
+    jour = res["jour"]
+    if res["clean"] == 0:
+        ctx.log.info("Aucune ligne valide dans staging pour %s : validation de sortie ignorée.", jour)
         return res
-
-    @task
-    def build_fact_sales(resultats: list[dict]) -> list[str]:
-        """Alimente mart.fact_sales (ELT SQL) pour chaque jour traité."""
-        if not resultats:
-            log.info("Aucun jour à charger dans mart.fact_sales.")
-            return []
-        jours = [res["jour"] for res in resultats]
-        with closing(_connexion()) as conn:
-            for jour in jours:
-                nb = mart.build_fact_sales_for_day(conn, jour)
-                record_run(conn, "retail_transformation", "build_fact_sales", jour, "SUCCESS", rows_out=nb)
-                log.info("mart.fact_sales OK pour %s (%d lignes)", jour, nb)
-        return jours
-
-    @task
-    def build_aggregates(jours: list[str]) -> None:
-        """Reconstruit les tables agrégées du mart (ELT SQL) pour les jours traités."""
-        if not jours:
-            log.info("Aucun jour à agréger dans mart.")
-            return
-        with closing(_connexion()) as conn:
-            for jour in jours:
-                mart.build_aggregates_for_day(conn, jour)
-                bilan = build_quality_report(conn, jour)
-                record_run(
-                    conn,
-                    "retail_transformation",
-                    "build_aggregates",
-                    jour,
-                    "SUCCESS",
-                    rows_in=bilan["raw"],
-                    rows_out=bilan["fact_sales"],
-                    message=f"reject_rate={bilan['reject_rate']:.2%}",
-                )
-                log.info("Agrégats mart OK pour %s | Bilan qualité : %s", jour, bilan)
-
-    jours = get_days_to_process()
-    jours_valides = validate_input_contract(jours)
-    res_stage = clean_and_stage(jours_valides)
-    res_clean = validate_output_contract(res_stage)
-    res_ok = reconcile_counts(res_clean)
-
-    dims = upsert_dimensions()
-    jours_fact = build_fact_sales(res_ok)
-    res_ok >> dims
-    agg = build_aggregates(jours_fact)
-    dims >> agg
+    with closing(get_connection()) as conn:
+        try:
+            nb = staging.validate_staging_day(conn, jour)
+        except ContractViolation as exc:
+            raise NonRetryableError(str(exc)) from exc
+    ctx.log.info("Contrat de sortie OK pour %s (%d lignes valides)", jour, nb)
+    return res
 
 
-retail_transformation()
+@dag.task(after=[validate_output_contract])
+def reconcile_counts(ctx):
+    """Vérifie l'invariant valides + rejetées = brutes pour le jour traité."""
+    res = ctx.xcom("validate_output_contract")
+    if res["clean"] + res["rejected"] != res["raw"]:
+        raise NonRetryableError(
+            f"Écart de réconciliation pour {res['jour']} : "
+            f"{res['clean']} + {res['rejected']} != {res['raw']}"
+        )
+    ctx.log.info(
+        "Réconciliation OK pour %s : %d brutes = %d valides + %d rejetées",
+        res["jour"], res["raw"], res["clean"], res["rejected"],
+    )
+    return res
+
+
+@dag.task(after=[reconcile_counts], retries=1, retry_delay=DELAI, backoff=True, timeout=300)
+def upsert_dimensions(ctx):
+    """Met à jour mart.dim_products et mart.dim_customers par UPSERT depuis raw."""
+    jour = _jour_cible(ctx)
+    with closing(get_connection()) as conn:
+        res = mart.upsert_dimensions(conn)
+        record_run(
+            conn,
+            "retail_transformation",
+            "upsert_dimensions",
+            jour,
+            "SUCCESS",
+            rows_out=res["dim_products"] + res["dim_customers"],
+            message=f"products={res['dim_products']}, customers={res['dim_customers']}",
+        )
+    ctx.log.info("Dimensions UPSERT OK : %s", res)
+    return res
+
+
+@dag.task(after=[reconcile_counts], retries=1, retry_delay=DELAI, backoff=True, timeout=600)
+def build_fact_sales(ctx):
+    """Alimente mart.fact_sales (ELT SQL) pour le jour traité."""
+    jour = _jour_cible(ctx)
+    with closing(get_connection()) as conn:
+        nb = mart.build_fact_sales_for_day(conn, jour)
+        record_run(conn, "retail_transformation", "build_fact_sales", jour, "SUCCESS", rows_out=nb)
+    ctx.log.info("mart.fact_sales OK pour %s (%d lignes)", jour, nb)
+    return nb
+
+
+@dag.task(after=[build_fact_sales, upsert_dimensions], retries=1, retry_delay=DELAI, backoff=True, timeout=600)
+def build_aggregates(ctx):
+    """Reconstruit les agrégats mart (ELT SQL) et produit le bilan qualité."""
+    jour = _jour_cible(ctx)
+    with closing(get_connection()) as conn:
+        mart.build_aggregates_for_day(conn, jour)
+        bilan = build_quality_report(conn, jour)
+        record_run(
+            conn,
+            "retail_transformation",
+            "build_aggregates",
+            jour,
+            "SUCCESS",
+            rows_in=bilan["raw"],
+            rows_out=bilan["fact_sales"],
+            message=f"reject_rate={bilan['reject_rate']:.2%}",
+        )
+    ctx.log.info("Agrégats mart OK pour %s | Bilan qualité : %s", jour, bilan)
+    return bilan
+
+
+@dag.task(after=[build_aggregates, no_data_today], trigger_rule="none_failed")
+def transformation_terminee(ctx):
+    jour = _jour_cible(ctx)
+    ctx.log.info("Transformation terminée pour le %s.", jour)
+    return jour

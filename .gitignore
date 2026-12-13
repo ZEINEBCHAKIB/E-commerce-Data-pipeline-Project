@@ -2,3 +2,7 @@
 data/**
 !data/**/
 !data/**/.gitkeep
+logs/
+orchestrator_state.db
+__pycache__/
+*.pyc
