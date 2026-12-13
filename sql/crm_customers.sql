@@ -1,4 +1,4 @@
--- Table source SQL (simulation d'un CRM) lue plus tard par l'ingestion SQL d'Airflow
+-- Table source SQL (simulation d'un CRM) lue plus tard par l'ingestion SQL
 CREATE SCHEMA IF NOT EXISTS crm;
 
 CREATE TABLE IF NOT EXISTS crm.customers (

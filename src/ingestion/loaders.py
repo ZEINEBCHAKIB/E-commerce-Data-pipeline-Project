@@ -8,7 +8,7 @@ Chaque fonction :
     donc relancer la fonction ne crée pas de doublons ;
   - renvoie le nombre de lignes écrites.
 
-Ce fichier ne dépend pas d'Airflow : on peut donc le tester seul.
+Ce fichier ne dépend pas du moteur d'orchestration : on peut donc le tester seul.
 """
 from contextlib import contextmanager
 import csv
@@ -169,7 +169,7 @@ def load_exchange_rates(conn, jour: str, base: str = "GBP", devises=("EUR", "USD
     url = API_TAUX.format(jour=jour)
     log.info("Appel de l'API : %s (base=%s, symbols=%s)", url, base, ",".join(devises))
     reponse = requests.get(url, params={"base": base, "symbols": ",".join(devises)}, timeout=15)
-    reponse.raise_for_status()  # lève une erreur si l'API répond 4xx/5xx : Airflow fera un retry
+    reponse.raise_for_status()  # lève une erreur si l'API répond 4xx/5xx : le moteur fera un retry
     donnees = reponse.json()
 
     taux = donnees.get("rates") or {}
