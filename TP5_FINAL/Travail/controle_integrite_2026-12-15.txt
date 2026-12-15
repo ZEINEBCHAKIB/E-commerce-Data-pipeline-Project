@@ -1,0 +1,22 @@
+A01_mandat.txt: OK
+A02_actifs.csv: OK
+A03_trafic_labo.pcap: OK
+A04_nessus_FICTIF.csv: OK
+A05_RH.csv: OK
+A06_IAM.csv: OK
+A07_restauration.csv: OK
+A08_criteres.txt: OK
+A09_preuves_complementaires.csv: OK
+A10_validation_SIMULEE.txt: OK
+A11_retests.csv: OK
+A12_programme_a_remplir.csv: OK
+A13_registre_preuves_a_remplir.csv: OK
+A14_constats_actions_a_remplir.csv: OK
+A15_autorisation_VM.txt: OK
+A16_journal_tests_a_remplir.csv: OK
+A17_modele_rapport.md: OK
+A18_contradiction.txt: OK
+A19_grille_audit_a_remplir.csv: OK
+A20_catalogue_console_SECOURS.txt: OK
+A21_notice_origine_PCAP.txt: OK
+Resultat: 21/21 OK - commande: sha256sum -c SHA256_originaux.txt

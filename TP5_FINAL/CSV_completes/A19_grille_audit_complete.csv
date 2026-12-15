@@ -1,0 +1,9 @@
+﻿Controle;Critere;Repere_ISO27002;Preuves;Conclusion;Justification
+Accès VPN;K1;5.18;E05, E06, E12, E16;NC;"Taux 3/5 = 60 % : D02 en 72 h > 48 h ; D04 actif à l'arrêté (≥ 130 h). Le ticket P05 est une demande, pas une exécution (A18)."
+Restauration;K2;8.13;E07, E13, E16;NC;"RTO 5 h > 4 h (non conforme) ; RPO 16 h ≤ 24 h (conforme selon A07, point restauré non identifié) ; mensualité non démontrée (1 test). P06 ne remplace pas A07."
+HTTP;K3;8.24;E01–E03, E08, E14, E04;NC;"GET /status et 200 OK en clair (A03 trames 6-7, historique) ; état au 15/11/2026 corroboré par P01 et T4 (simulé). K3 n'admet aucune exception. Repère 8.20 également pertinent."
+TLS;K4;8.24;E09, E04, E14;NC;"P02 : ancien TLS activé sans exception recensée ; V1 (fictif) et T1 (simulé) concordent. Écart étayé dans le scénario."
+Partage;K5;8.20;E04, E11, E14;PI;"V3 et T3 ne sont que des signaux ; besoin métier déclaré oralement (P04) sans matrice des flux ni autorisation : ni conformité ni écart démontrés."
+Correctifs;K6;8.8;E04, E10, E14;PI;"V4 repose sur une bannière (confiance faible) ; P03 sans état des correctifs ; T2 non concluant. Question ouverte."
+Suivi;K7;8.8;E15, E16;NC;"Au 01/12/2026, aucune action n'a de pilote, d'échéance ni de décision ; R4 clôturée par ticket sans preuve d'efficacité ; R5 sans pièce. (Repère plus adapté : ISO 27001 §10 / COBIT suivi.)"
+Version exposée (V5);Aucun;—;E04;NA;Aucun critère spécifique fourni (A08) : signal enregistré comme observation O1, non qualifié en écart.
